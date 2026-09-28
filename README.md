@@ -6,9 +6,12 @@ rate limiting y despliegue completo en Docker (API + PostgreSQL + migraciones).
 Construida como referencia arquitectónica bajo *Specification-Driven Development*: cada endpoint nace de una
 especificación en [`spec/features/`](spec/features) y se implementa con el patrón `routes → middlewares → controllers → models → Prisma`.
 
-**Estado de la verificación:** 108 casos HTTP probados contra el contenedor en ejecución, 17 pruebas unitarias en
-verde, migraciones aplicadas sobre PostgreSQL 16 e imagen publicada en Docker Hub. El detalle completo de las
-pruebas está en **[API_TESTS_REPORT.md](API_TESTS_REPORT.md)**.
+**Estado de la verificación:** 111 casos HTTP y 38 pruebas unitarias, **todos en verde**, contra el contenedor en
+ejecución; migraciones aplicadas sobre PostgreSQL 16 e imágenes publicadas en Docker Hub.
+
+La verificación inicial detectó 7 bugs; **los 7 están arreglados y verificados**. Cada arreglo tiene un test de
+regresión que se comprobó fallar contra el código original. El detalle completo, con la evidencia antes y después,
+está en **[API_TESTS_REPORT.md](API_TESTS_REPORT.md)**.
 
 ---
 
@@ -24,7 +27,7 @@ pruebas está en **[API_TESTS_REPORT.md](API_TESTS_REPORT.md)**.
 8. [Referencia de endpoints](#referencia-de-endpoints)
 9. [Ejemplos de uso](#ejemplos-de-uso)
 10. [Tests](#tests)
-11. [Errores conocidos](#errores-conocidos)
+11. [Estado de los bugs](#estado-de-los-bugs)
 12. [Licencia](#licencia)
 
 ---
@@ -142,7 +145,7 @@ flowchart TD
 Todo-List-API/
 ├── backend/
 │   ├── app.js                  # Express app, middlewares globales, /health, error handler
-│   ├── app.test.js             # 17 pruebas unitarias (node:test)
+│   ├── app.test.js             # 38 pruebas unitarias (node:test)
 │   ├── config.js               # Configuración por variables de entorno
 │   ├── db.js                   # Singleton de PrismaClient + disconnect
 │   ├── Dockerfile              # Imagen multi-stage: base → deps → prisma-generate → migrate → runner
@@ -352,8 +355,11 @@ Imágenes publicadas en esta entrega:
 
 | Imagen | Digest |
 |---|---|
-| `jjal20021998/todo-list-api:latest` | `sha256:ae4d6f2d7e61284dd51ec1583e3024c12dd64e401813739cf6a7f9d7674475ba` |
-| `jjal20021998/todo-list-api-migrate:latest` | `sha256:822f2f5051c35bfd8fc017943af63f9dbd46ae24de31a1c1143ea029bd7ad026` |
+| `jjal20021998/todo-list-api:latest` | `sha256:33726ec77650011f163d88cc23d19faf46f274f259817b4f5f2095f2d16d295e` |
+| `jjal20021998/todo-list-api-migrate:latest` | `sha256:08b8a5ec8317657adaa8330f05601a3321ad6e0991a1885d34a2b3b9ab2b11a1` |
+
+Estos digests incluyen los arreglos de los 7 bugs. Los digests anteriores
+(`sha256:ae4d6f2d…` y `sha256:822f2f50…`) corresponden a la versión con los bugs presentes.
 
 ### Variables de entorno
 
@@ -401,9 +407,9 @@ Detalles de la imagen final:
 
 | Origen | Formato | Validación |
 |---|---|---|
-| Body JSON | `application/json` | Zod, antes del controlador |
-| Path params | `id` entero en `/todos/:id` | Sin validación (ver [bugs conocidos](#errores-conocidos)) |
-| Query params | `page`, `limit`, `status`, `sortBy`, `order` | Sin validación (idem) |
+| Body JSON | `application/json` | Zod, antes del controlador. Un body que no es JSON válido devuelve 400 |
+| Path params | `id` entero ≥ 0 en `/todos/:id` | Zod, antes del controlador (400 si no es entero ≥ 0) |
+| Query params | `page`, `limit`, `status`, `sortBy`, `order` | Zod, antes del controlador (400 si el valor no está en el dominio) |
 | Cabecera `Authorization` | `Bearer <jwt>` | `jwt.verify` con `JWT_SECRET` |
 | Cabecera `Origin` | URL | Configuración de CORS |
 
@@ -463,6 +469,9 @@ Ambas relaciones usan `ON DELETE CASCADE`: borrar un usuario elimina sus tareas 
 | `status` | (sin filtro) | `completed`, `pending` | Filtra por `completed = true/false` |
 | `sortBy` | `createdAt` | `createdAt`, `title` | Campo de ordenación |
 | `order` | `desc` | `asc`, `desc` | Dirección del orden |
+
+Los cinco parámetros se validan: un valor fuera de su dominio devuelve **400** `Validation failed` con el campo
+concreto en `details[0].path`, en lugar de ignorarse o provocar un error interno.
 
 Respuesta del listado:
 
@@ -527,7 +536,7 @@ Sin autenticación. Incluye las cabeceras de rate limit.
 | `name` < 2 o > 100 caracteres | 400 | ✔ |
 | Tipos incorrectos (`name` numérico) | 400 | ✔ |
 | Campos desconocidos (`role`) | 201 (se ignoran) | ✔ |
-| JSON malformado | **500** | ✘ bug 3 |
+| JSON malformado | 400 `Invalid JSON body` | ✔ |
 
 **201 Created**
 
@@ -543,14 +552,15 @@ Sin autenticación. Incluye las cabeceras de rate limit.
 
 **409 Conflict** — `{"error":"Email already registered"}`
 
-> **Nota:** el email no se normaliza a minúsculas, por lo que `ANA@EXAMPLE.COM` y `ana@example.com` se consideran
-> cuentas distintas (bug 4 documentado abajo).
+> **Nota:** el email se recorta y se normaliza a minúsculas antes de validarlo y de guardarlo, así que
+> `ANA@EXAMPLE.COM` duplica `ana@example.com` y devuelve **409**, no 201. Los espacios exteriores se aceptan y se
+> descartan. Ver [Estado de los bugs](#estado-de-los-bugs).
 
 ### 3. `POST /login`
 
 | Campo | Tipo | Obligatorio | Reglas |
 |---|---|---|---|
-| `email` | string | Sí | Formato email válido |
+| `email` | string | Sí | Formato email válido. Se aplica `.trim()` y `.toLowerCase()` antes de comparar |
 | `password` | string | Sí | Mínimo 8 caracteres |
 
 | Caso | Código | Verificado |
@@ -559,11 +569,11 @@ Sin autenticación. Incluye las cabeceras de rate limit.
 | Password incorrecto | 401 | ✔ |
 | Email inexistente | 401 | ✔ |
 | Email inválido / password < 8 / campo ausente | 400 | ✔ |
-| Dos logins del mismo usuario en el mismo segundo | 200 | **500** (bug 7) |
+| Dos o más logins del mismo usuario en el mismo segundo | 200 | ✔ |
+| Email con espacios o mayúsculas distintas (`"  ANA@example.com "`) | 200 | ✔ (se normaliza) |
 
-> **Cuidado con el bug 7:** dos sesiones abiertas en el mismo segundo generan un refresh token idéntico y el
-> segundo login devuelve 500. En pruebas y scripts, separa los logins más de un segundo o registra un usuario
-> distinto. Ver [Errores conocidos](#errores-conocidos).
+> Cada refresh token lleva un `jti` único (`crypto.randomUUID()`), así que abrir varias sesiones seguidas ya no
+> provoca la colisión que antes devolvía 500. Ver [Estado de los bugs](#estado-de-los-bugs).
 
 **200 OK**
 
@@ -610,7 +620,7 @@ Requiere `Authorization: Bearer <token>`.
 | `title` ausente, vacío, numérico o > 200 | 400 | ✔ |
 | `description` > 1000 o `null` | 400 | ✔ |
 | `completed` enviado en la creación | 201 (se ignora, siempre `false`) | ✔ |
-| JSON malformado | **500** | ✘ bug 3 |
+| JSON malformado | 400 `Invalid JSON body` | ✔ |
 
 **201 Created**
 
@@ -623,9 +633,12 @@ Requiere `Authorization: Bearer <token>`.
 
 **400 Validation failed** — `{"error":"Validation failed","details":[{"path":["title"],"message":"Title is required"}]}`
 
+**400 Invalid JSON body** — `{"error":"Invalid JSON body"}` (body que no es JSON válido)
+
 ### 6. `GET /todos`
 
-Requiere `Authorization: Bearer <token>`. Acepta los parámetros de [paginación, filtro y orden](#reglas-de-paginación-filtro-y-orden).
+Requiere `Authorization: Bearer <token>`. Acepta los parámetros de [paginación, filtro y orden](#reglas-de-paginación-filtro-y-orden),
+y los valida: cualquier valor fuera del dominio definido devuelve **400** en lugar de ignorarse.
 
 | Caso | Código | Verificado |
 |---|---|---|
@@ -636,10 +649,11 @@ Requiere `Authorization: Bearer <token>`. Acepta los parámetros de [paginación
 | `sortBy=title&order=asc` | 200, orden correcto | ✔ |
 | Los 5 filtros combinados | 200 | ✔ |
 | `page=99` fuera de rango | 200, `data:[]`, `total` correcto | ✔ |
-| `status=archive` (inválido) | 200 ignorando el filtro | ✘ bug 5 |
-| `sortBy=idd` / `order=up` | **500** | ✘ bug 1 |
-| `limit=abc` / `page=abc` / `page=0` / `page=-1` | **500** | ✘ bug 1 |
-| `limit=0` / `limit=-5` / `limit=101` / `page=1.5` | 200 con valores no válidos | ✘ bug 6 |
+| `status=archive` (inválido) | 400 | ✔ |
+| `sortBy=idd` / `order=up` | 400 | ✔ |
+| `limit=abc` / `page=abc` / `page=0` / `page=-1` | 400 | ✔ |
+| `limit=0` / `limit=-5` / `limit=101` / `page=1.5` | 400 | ✔ |
+| `limit=100` (máximo) / `page` muy alto sin filas | 200 | ✔ |
 
 **200 OK**
 
@@ -655,7 +669,7 @@ Requiere `Authorization: Bearer <token>`. Actualización parcial: envía solo lo
 
 | Campo | Tipo | Obligatorio | Reglas |
 |---|---|---|---|
-| `id` (path) | entero | Sí | Identificador de la tarea |
+| `id` (path) | entero ≥ 0 | Sí | Identificador de la tarea. Si no es un entero ≥ 0 se rechaza con 400 antes de consultar la base de datos |
 | `title` | string | No | 1–200 caracteres |
 | `description` | string | No | Máximo 1000 caracteres |
 | `completed` | boolean | No | `true` / `false` |
@@ -668,9 +682,10 @@ Requiere `Authorization: Bearer <token>`. Actualización parcial: envía solo lo
 | Body `{}` (no-op) | 200 sin cambios | ✔ |
 | `id` inexistente | 404 | ✔ |
 | Tarea de otro usuario | 403 | ✔ |
-| `id=0` o `id=-1` | 404 | ✔ |
+| `id=0` (bien formado, no existente) | 404 | ✔ |
+| `id=-1` (no válido) | 400 | ✔ |
 | `completed` como string / `title` vacío | 400 | ✔ |
-| `id=abc` (no numérico) | **500** | ✘ bug 2 |
+| `id=abc` / `id=-1` / `id=1.5` (no entero ≥ 0) | 400 | ✔ |
 
 **200 OK**
 
@@ -694,7 +709,7 @@ Requiere `Authorization: Bearer <token>`.
 | Eliminar dos veces | 404 | ✔ |
 | `id` inexistente / `id=0` | 404 | ✔ |
 | Tarea de otro usuario | 403 | ✔ |
-| `id=abc` (no numérico) | **500** | ✘ bug 2 |
+| `id=abc` / `id=-1` / `id=1.5` (no entero ≥ 0) | 400 | ✔ |
 
 **204 No Content** — cuerpo vacío
 
@@ -776,10 +791,8 @@ curl -s -X POST http://localhost:3000/register \
   -d '{"name":"Ana Torres","email":"ana@example.com","password":"secret123"}'
 # {"token":"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCj9...","refreshToken":"eyJ..."}
 
-# 2. Iniciar sesión
-# Ojo: espera >1s respecto al paso 1. Dos refresh tokens del mismo usuario emitidos
-# en el mismo segundo son idénticos y el 2º login devuelve 500 (bug 7 documentado abajo).
-sleep 1.2
+# 2. Iniciar sesión (puede ir seguido del paso 1 sin esperar: cada refresh token
+#    lleva un jti único, así que ya no colisionan dentro del mismo segundo)
 curl -s -X POST http://localhost:3000/login \
   -H 'Content-Type: application/json' \
   -d '{"email":"ana@example.com","password":"secret123"}'
@@ -813,7 +826,6 @@ curl -s 'http://localhost:3000/todos?status=completed' -H "Authorization: Bearer
 # {"data":[...],"page":1,"limit":10,"total":1}
 
 # 8. Renovar el access token
-sleep 1.2   # de nuevo: evitar la colisión de refresh tokens del bug 7
 REFRESH=$(curl -s -X POST http://localhost:3000/login \
   -H 'Content-Type: application/json' \
   -d '{"email":"ana@example.com","password":"secret123"}' \
@@ -922,10 +934,18 @@ Cobertura por suite:
 | Rate Limiter | 1 | Presencia de cabeceras `X-RateLimit-*` |
 | CORS | 1 | `Access-Control-Allow-Origin` en la preflight `OPTIONS` |
 | 404 - Unknown Routes | 1 | 404 en ruta inexistente |
+| Regression - Query Params Validation | 12 | Cada query inválido devuelve 400 con el campo correcto |
+| Regression - Path Param Validation | 5 | `PUT`/`DELETE` con id no entero o negativo devuelve 400 |
+| Regression - Malformed JSON | 3 | JSON roto devuelve 400 `Invalid JSON body` |
+| Regression - Email Normalization | 1 | El recorte del email ocurre antes de validar el formato |
 
-Además, la **batería de integración de 108 casos** con `curl` está documentada completa en
+Las 21 pruebas de regresión se validaron ejecutándolas también contra el código original (`git archive HEAD`):
+**fallan 21 de 38 sin los arreglos y pasan 38 de 38 con ellos**, así que comprueban el arreglo y no son tests que
+pasen siempre.
+
+Además, la **batería de integración de 111 casos** con `curl` está documentada completa en
 [API_TESTS_REPORT.md](API_TESTS_REPORT.md), cubriendo casos válidos, validación, autenticación, autorización,
-paginación, filtrado, ordenación, rate limiting, rutas inexistentes y los 7 bugs detectados.
+paginación, filtrado, ordenación, rate limiting, rutas inexistentes y los 7 bugs detectados y corregidos.
 
 Ejecutar la batería de integración (requiere el stack levantado):
 
@@ -936,20 +956,33 @@ bash api-tests.sh   # o el script que uses; base URL http://127.0.0.1:3000
 
 ---
 
-## Errores conocidos
+## Estado de los bugs
 
-Detectados durante la verificación. Los cuatro de severidad alta/media producen `500` ante entradas o secuencias
-legítimas de usuario.
+La verificación inicial detectó 7 bugs. **Los 7 están arreglados y verificados.** La columna de la derecha indica
+el comportamiento actual, comprobado con 111 casos de integración y 38 pruebas unitarias en verde.
 
-| # | Severidad | Problema | Casos afectados |
-|---|---|---|---|
-| 7 | **Alta** | `jsonwebtoken` firma `{ userId }` con `iat`/`exp` en granularidad de segundo, así que dos refresh tokens del mismo usuario emitidos en el mismo segundo son **cadenas idénticas**. Como `refresh_tokens.token` es `@unique`, el segundo `INSERT` viola la restricción | Login/register seguidos inmediatamente, o dos tabs abiertas → **500**. Es el bug de mayor impacto práctico |
-| 1 | Alta | Los query params de `GET /todos` no se validan: `validateQueryParams` existe en `backend/schemas/todos.js` pero `backend/routes/todos.js:11` nunca lo aplica | `sortBy`/`order` inválidos, `page`/`limit` no numéricos, `page<=0` → **500** |
-| 2 | Alta | `parseInt('abc')` produce `NaN` y Prisma lanza en `PUT`/`DELETE /todos/:id` | `PUT/DELETE /todos/abc` → **500** |
-| 3 | Media | El error de parseo JSON de `express.json()` cae en el handler genérico de `backend/app.js` | Body malformado → **500** en vez de 400 |
-| 4 | Media | El email no se normaliza a minúsculas y el índice único es sensible a mayúsculas | `ANA@EXAMPLE.COM` duplica `ana@example.com` → 201 en vez de 409 |
-| 5 | Baja | `status` con valor no reconocido se ignora en silencio | `?status=archive` → 200 con todos los registros |
-| 6 | Baja | `limit` y `page` fuera de rango no se rechazan | `?limit=101`, `?limit=99999999` se aceptan sin tope (riesgo de agotamiento de memoria) |
+| # | Severidad | Problema | Arreglo | Comportamiento actual |
+|---|---|---|---|---|
+| 7 | **Alta** | `jsonwebtoken` firma `{ userId }` con `iat`/`exp` en granularidad de segundo, así que dos refresh tokens del mismo usuario emitidos en el mismo segundo son **cadenas idénticas**. Como `refresh_tokens.token` es `@unique`, el segundo `INSERT` viola la restricción | `jti: crypto.randomUUID()` en el payload del refresh token | Login/register seguidos inmediatamente, o dos tabs abiertas → **201/200**, no 500 |
+| 1 | Alta | Los query params de `GET /todos` no se validaban: `validateQueryParams` existía en `backend/schemas/todos.js` pero `backend/routes/todos.js` nunca lo aplicaba | El middleware se aplica en `GET /` | `sortBy`/`order` inválidos, `page`/`limit` no numéricos → **400** con el campo concreto en `details[0].path` |
+| 2 | Alta | `parseInt('abc')` produce `NaN` y Prisma lanzaba en `PUT`/`DELETE /todos/:id` | Nuevo esquema `validateTodoId` (`id` entero ≥ 0) en el middleware de la ruta | `PUT/DELETE /todos/abc` → **400**; `/todos/0` (bien formado, inexistente) → **404** |
+| 3 | Media | El error de parseo JSON de `express.json()` caía en el handler genérico de `backend/app.js` | Se detecta el `SyntaxError` y responde `400 {"error":"Invalid JSON body"}` | Body malformado → **400** en las cuatro rutas que aceptan body |
+| 4 | Media | El email no se normalizaba a minúsculas y el índice único es sensible a mayúsculas | `.trim().toLowerCase()` antes de `.email()` en los esquemas Zod | `ANA@EXAMPLE.COM` duplica `ana@example.com` → **409**; en BD solo se guardan minúsculas |
+| 5 | Baja | `status` con valor no reconocido se ignoraba en silencio | Mismo middleware de query | `?status=archive` → **400** |
+| 6 | Baja | `limit` y `page` fuera de rango no se rechazaban | Mismo middleware de query | `?limit=101`, `?limit=99999999` → **400** |
+
+**Cambios de comportamiento que rompen clientes**, porque son correcciones y no parches:
+
+| Petición | Antes | Ahora |
+|---|---|---|
+| `PUT`/`DELETE /todos/-1` | 404 `Todo not found` | **400** `Validation failed` |
+| `GET /todos?page=1.5` | 200 con `page:1` truncado en silencio | **400** |
+| `POST /register` con `" ana@example.com "` | 400 `Invalid email format` | **409** (o 201 si está libre): el espacio se recorta y el email se normaliza |
+
+> **Nota de despliegue (bug 4):** el arreglo normaliza en el borde de la API, no con una migración. En una base de
+> datos con emails ya duplicados por mayúsculas (`Ana@example.com` y `ana@example.com` coexistiendo) habría que
+> unificar esas cuentas **antes** de desplegar el código nuevo, porque el índice único sigue admitiendo ambas
+> filas. Esta entrega parte de una base de datos nueva, así que no le afecta.
 
 Consideraciones de diseño, no fallos:
 
@@ -963,8 +996,8 @@ Consideraciones de diseño, no fallos:
   `Access-Control-Allow-Origin` sea cual sea el `Origin` de la petición. El navegador lo bloquea, pero un cliente no
   navegador no.
 
-Detalle completo, con peticiones de reproducción y correcciones sugeridas, en
-[API_TESTS_REPORT.md — Errores inesperados](API_TESTS_REPORT.md#6-errores-inesperados-bugs-encontrados).
+Detalle completo, con peticiones de reproducción antes y después de cada arreglo, en
+[API_TESTS_REPORT.md — Parte B](API_TESTS_REPORT.md#parte-b-estado-tras-los-arreglos).
 
 ---
 

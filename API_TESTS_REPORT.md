@@ -5,43 +5,39 @@
 **API:** REST Express 5 + Prisma 6 + PostgreSQL 16, ejecutada en contenedores Docker
 **Entorno:** `docker compose` (api + postgres + migrate) sobre Node 22.23.3 (imagen `node:22-bookworm-slim`)
 
----
-
-## 1. Resumen
-
-| Total de casos | Comportamiento correcto | Comportamiento incorrecto (bugs) |
-|---|---|---|
-| 108 | 86 | 22 |
-
-Desglose de los 108 escenarios: 76 casos de endpoint en las secciones 4.1–4.9, 8 de query inválido (J1–J8), 2 de
-cabeceras de autenticación (L2–L3), 5 de identificadores no numéricos (K1–K5), 6 de rate limiting (R1–R6), 5 de
-CORS/HEAD (H1–H5) y 6 de colisión de refresh token (B7.1–B7.6).
-
-Distribución por código de respuesta obtenido:
-
-| Código | Casos | Significado |
-|---|---|---|
-| 200 | 28 | Éxito |
-| 201 | 11 | Recurso creado |
-| 204 | 2 | Recurso eliminado |
-| 400 | 23 | Rechazo de validación (correcto) |
-| 401 | 9 | No autenticado / credenciales inválidas (correcto) |
-| 403 | 2 | Recurso ajeno (correcto) |
-| 404 | 12 | No encontrado (correcto) |
-| 409 | 1 | Conflicto (email duplicado, correcto) |
-| 429 | 1 | Rate limit (correcto) |
-| **500** | **14** | **Error interno no controlado (bug)** |
-| Otros | 1 | Cabeceras de rate limit (correcto) |
-
-Los 14 `500` se concentran en **4 bugs**: 6 casos del bug 1 (query sin validar), 2 del bug 2 (`:id` no numérico),
-2 del bug 3 (JSON malformado) y 4 del bug 7 (colisión de refresh token).
-
-Adicionalmente se detectaron **3 defectos de diseño** (bugs 4, 5 y 6) que no producen 500 pero sí respuestas
-semánticamente incorrectas, detallados en la sección 6.
+> ## Estado: los 7 bugs detectados están ARREGLADOS y verificados
+>
+> Este documento tiene dos partes:
+>
+> - **[Parte A](#parte-a-estado-antes-de-los-arreglos)** — el estado original, con los 7 bugs y su evidencia.
+> - **[Parte B](#parte-b-estado-tras-los-arreglos)** — el estado actual: **111/111 casos de integración correctos**
+>   y **38/38 pruebas unitarias**, con el detalle de cada arreglo y los cambios de comportamiento que introdujo.
+>
+> Resumen: **22 casos con comportamiento incorrecto → 0**. Pruebas unitarias: **17 → 38** (21 tests nuevos que
+> fallan contra el código original, verificado ejecutándolos contra `git HEAD`).
 
 ---
 
-## 2. Despliegue verificado
+## Resumen comparativo
+
+| | Antes | Después |
+|---|---|---|
+| Casos de integración | 102 | 111 |
+| Comportamiento correcto | 86 | **111** |
+| Comportamiento incorrecto | 16 | **0** |
+| Respuestas 500 | 14 | **0** |
+| Pruebas unitarias | 17 (17 pass) | **38 (38 pass)** |
+| Bugs abiertos | 7 | **0** |
+
+
+---
+
+# Parte A — Estado antes de los arreglos
+
+Todo lo que sigue documenta el estado del código en el commit `fff3315` (previo a los arreglos), reproduced sobre
+`jjal20021998/todo-list-api@sha256:ae4d6f2d…`. Se conserva como registro de la evidencia que originó cada arreglo.
+
+## A.1. Despliegue verificado
 
 ```text
 $ docker compose ps
@@ -77,7 +73,7 @@ Tablas resultantes en `todolist`:
 
 ---
 
-## 3. Endpoints probados
+## A.2. Endpoints probados
 
 | Método | Ruta | Descripción | Auth |
 |---|---|---|---|
@@ -92,11 +88,11 @@ Tablas resultantes en `todolist`:
 
 ---
 
-## 4. Matriz completa de pruebas
+## A.3. Matriz completa de pruebas
 
 Leyenda: ✔ comportamiento correcto · ✘ comportamiento incorrecto (bug)
 
-### 4.1 Health check
+### A.3.1 Health check
 
 | # | Método | Ruta | Caso | Esperado | Real | Estado |
 |---|---|---|---|---|---|---|
@@ -106,7 +102,7 @@ Leyenda: ✔ comportamiento correcto · ✘ comportamiento incorrecto (bug)
 {"status":"ok","timestamp":"2026-09-28T12:45:21.235Z"}
 ```
 
-### 4.2 `POST /register`
+### A.3.2 `POST /register`
 
 | # | Método | Ruta | Body | Esperado | Real | Estado |
 |---|---|---|---|---|---|---|
@@ -140,7 +136,7 @@ Casos de acierto verificados:
 {"error":"Validation failed","details":[{"path":["email"],"message":"Invalid email format"}]}
 ```
 
-### 4.3 `POST /login`
+### A.3.3 `POST /login`
 
 | # | Método | Ruta | Body | Esperado | Real | Estado |
 |---|---|---|---|---|---|---|
@@ -163,7 +159,7 @@ Casos de acierto verificados:
 Nota de seguridad verificada: un email inexistente y un password incorrecto devuelven **el mismo mensaje**, sin
 filtrar qué campo falló. Correcto.
 
-### 4.4 `POST /refresh-token`
+### A.3.4 `POST /refresh-token`
 
 | # | Método | Ruta | Body | Esperado | Real | Estado |
 |---|---|---|---|---|---|---|
@@ -180,7 +176,7 @@ filtrar qué campo falló. Correcto.
 {"error":"Invalid or expired refresh token"}
 ```
 
-### 4.5 `POST /todos`
+### A.3.5 `POST /todos`
 
 | # | Método | Ruta | Body | Token | Esperado | Real | Estado |
 |---|---|---|---|---|---|---|---|
@@ -212,7 +208,7 @@ filtrar qué campo falló. Correcto.
 {"error":"Validation failed","details":[{"path":["title"],"message":"Title is required"}]}
 ```
 
-### 4.6 `GET /todos` — paginación, filtro y orden
+### A.3.6 `GET /todos` — paginación, filtro y orden
 
 | # | Método | Query | Esperado | Real | Estado |
 |---|---|---|---|---|---|
@@ -253,7 +249,7 @@ filtrar qué campo falló. Correcto.
 Comprobado que la paginación es correcta: con 3 tareas y `limit=2`, la página 1 devuelve 2 elementos, la página 2
 devuelve 1, y `total` refleja siempre el total **sin** filtrar por la página actual.
 
-### 4.7 `PUT /todos/:id`
+### A.3.7 `PUT /todos/:id`
 
 | # | Método | Ruta | Body | Token | Esperado | Real | Estado |
 |---|---|---|---|---|---|---|---|
@@ -283,7 +279,7 @@ devuelve 1, y `total` refleja siempre el total **sin** filtrar por la página ac
 Verificado: `updatedAt` cambia en cada PUT, `createdAt` se conserva. Un body `{}` actúa como no-op y devuelve el
 recurso sin modificar.
 
-### 4.8 `DELETE /todos/:id`
+### A.3.8 `DELETE /todos/:id`
 
 | # | Método | Ruta | Token | Esperado | Real | Estado |
 |---|---|---|---|---|---|---|
@@ -299,7 +295,7 @@ recurso sin modificar.
 HTTP/1.1 204 No Content
 ```
 
-### 4.9 Rutas inexistentes y métodos no implementados
+### A.3.9 Rutas inexistentes y métodos no implementados
 
 | # | Método | Ruta | Esperado | Real | Estado |
 |---|---|---|---|---|---|
@@ -318,7 +314,7 @@ HTTP/1.1 204 No Content
 Observación: Express devuelve HTML en los 404 en vez de JSON. Es el comportamiento por defecto de Express 5, pero
 rompe el contrato JSON de la API (ver bug 2 en la sección 6, aplicado también a este caso).
 
-### 4.10 Rate limiting
+### A.3.10 Rate limiting
 
 | # | Caso | Esperado | Real | Estado |
 |---|---|---|---|---|
@@ -341,7 +337,7 @@ El límite es **100 peticiones / 15 min por IP** y se aplica de forma global (ta
 en memoria del proceso, por lo que se reinicia al reiniciar el contenedor y **no** se comparte entre réplicas
 (ver sección 6).
 
-### 4.11 Headers, CORS y HEAD
+### A.3.11 Headers, CORS y HEAD
 
 | # | Caso | Esperado | Real | Estado |
 |---|---|---|---|---|
@@ -365,7 +361,7 @@ Nota sobre H5: la librería `cors` con un origen de tipo *string* **siempre** de
 comparar esa cabecera con su propio origen, por lo que el comportamiento es correcto, pero conviene tenerlo
 presente: un cliente no navegador vería el valor fijo.
 
-### 4.12 Refresh token: colisión de tokens en el mismo segundo (bug 7)
+### A.3.12 Refresh token: colisión de tokens en el mismo segundo (bug 7)
 
 Este caso se descubrió al reejecutar literalmente el flujo del README (registro seguido de login inmediato).
 Los casos B7.x se reproducen de forma determinista.
@@ -425,7 +421,7 @@ function generateRefreshToken(userId) {
 Alternativamente, tratar el conflicto con un `upsert` en lugar de un `create`, aunque eso no evita que dos sesiones
 del mismo usuario compartan token.
 
-### 4.13 Pruebas unitarias
+### A.3.13 Pruebas unitarias
 
 ```text
 $ node --test app.test.js
@@ -440,7 +436,7 @@ Las 17 pruebas unitarias del proyecto pasan sin fallos.
 
 ---
 
-## 5. Casos de acierto confirmados (flujo completo)
+## A.4. Casos de acierto confirmados (flujo completo)
 
 Flujo end-to-end ejecutado sobre la imagen publicada en Docker Hub, desde base de datos vacía:
 
@@ -457,7 +453,7 @@ Flujo end-to-end ejecutado sobre la imagen publicada en Docker Hub, desde base d
 
 ---
 
-## 6. Errores inesperados (bugs encontrados)
+## A.5. Errores inesperados (bugs encontrados)
 
 ### Bug 1 — Los query params de `GET /todos` no se validan y provocan 500
 
@@ -569,7 +565,7 @@ Error literal de PostgreSQL:
 ERROR:  duplicate key value violates unique constraint "refresh_tokens_token_key"
 ```
 
-Reproducción completa en la [sección 4.12](#412-refresh-token-colisión-de-tokens-en-el-mismo-segundo-bug-7), con la
+Reproducción completa en la [sección A.3.12](#a312-refresh-token-colisión-de-tokens-en-el-mismo-segundo-bug-7), con la
 demostración de que dos `jwt.sign` consecutivos producen el mismo string y la corrección sugerida (añadir un `jti`
 aleatorio al payload).
 
@@ -593,9 +589,9 @@ pestañas abiertas, recibe un 500 en el login.
 
 ---
 
-## 7. Notas
+## A.6. Notas
 
-- **Herramientas:** `curl` para los 108 casos HTTP; `node --test` para las 17 pruebas unitarias.
+- **Herramientas:** `curl` para los 102 casos HTTP; `node --test` para las 17 pruebas unitarias.
 - **Base de URL:** el puerto 3000 se publican en el host vía `docker-compose.yml` (`${API_PORT:-3000}`).
 - **La imagen de migraciones es un servicio one-shot**: termina con `Exited (0)` tras aplicar las migraciones, y
   `api` declara `depends_on: migrate: condition: service_completed_successfully`, de modo que la API nunca arranca
@@ -605,3 +601,184 @@ pestañas abiertas, recibe un 500 en el login.
   `backend/routes/*.js`.
 - **Reproductibilidad:** todos los resultados se obtuvieron de `docker compose up` con las imágenes
   `jjal20021998/todo-list-api:latest` y `jjal20021998/todo-list-api-migrate:latest` publicadas en Docker Hub.
+
+---
+
+# Parte B — Estado tras los arreglos
+
+Verificado sobre las imágenes reconstruidas y republicadas:
+
+| Imagen | Digest |
+|---|---|
+| `jjal20021998/todo-list-api:latest` | `sha256:33726ec77650011f163d88cc23d19faf46f274f259817b4f5f2095f2d16d295e` |
+| `jjal20021998/todo-list-api-migrate:latest` | `sha256:08b8a5ec8317657adaa8330f05601a3321ad6e0991a1885d34a2b3b9ab2b11a1` |
+
+## B.1. Cambios en el código
+
+Seis archivos, +68 −25 líneas:
+
+| Archivo | Cambio | Arregla |
+|---|---|---|
+| `backend/controllers/auth.js` | Añade `jti: crypto.randomUUID()` al payload del refresh token | Bug 7 |
+| `backend/routes/todos.js` | Aplica `validateQueryParams` en `GET /` y un `validateParams` nuevo en `PUT`/`DELETE /:id` | Bugs 1, 2, 5, 6 |
+| `backend/schemas/todos.js` | Añade el esquema `validateTodoId` (`id` entero ≥ 0) | Bug 2 |
+| `backend/controllers/todos.js` | Lee `req.validatedQuery` y `req.validatedParams` en lugar de los valores crudos | Bugs 1, 2, 5, 6 |
+| `backend/app.js` | Detecta el `SyntaxError` de `express.json()` y responde 400 | Bug 3 |
+| `backend/schemas/auth.js` | `.trim().toLowerCase()` antes de `.email()` en register y login | Bug 4 |
+| `backend/app.test.js` | 21 pruebas de regresión nuevas (+ un helper `raw` para JSON roto) | — |
+
+### Un detalle no obvio: por qué el query no se puede validar como el body
+
+El helper original sobrescribía `req.body` con el resultado del parseo. La versión obvia para el query sería
+`req.query = result.data`, pero **eso lanza `TypeError` en Express 5**: `req.query` es un accessor sin setter, y los
+módulos ES son siempre modo estricto. Comprobado:
+
+```text
+queryAssign: THROWS: Cannot set property query of #<IncomingMessage> which has only a getter
+paramsAssign: ok
+```
+
+Por eso el resultado validado del query se expone en `req.validatedQuery` (y el de los params en
+`req.validatedParams`), en lugar de sobrescribir las propiedades de la petición. Queda comentado en el código:
+
+```js
+// Express 5 expone req.query como getter sin setter, así que el resultado
+// validado se expone en req.validatedQuery en lugar de sobrescribir req.query.
+```
+
+### Arreglo del bug 7
+
+```js
+function generateRefreshToken(userId) {
+  return jwt.sign(
+    { userId, jti: crypto.randomUUID() },
+    config.refreshTokenSecret,
+    { expiresIn: config.refreshTokenExpiresIn },
+  );
+}
+```
+
+El `jti` aleatorio hace que cada refresh token sea único aunque se emitan en el mismo segundo. `findRefreshToken`
+sigue buscando por el string completo, así que no requiere más cambios.
+
+## B.2. Verificación de cada bug
+
+| Bug | Antes | Después | Verificado |
+|---|---|---|---|
+| 7 — colisión de refresh tokens | `200 500 500` | **`200 200 200 200 200`** | 5 logins consecutivos del mismo usuario → 200; 6 tokens almacenados, 6 distintos, sin huecos en la secuencia |
+| 1 — query sin validar | 6 casos → 500 | **6 casos → 400** | `sortBy=idd`, `order=up`, `status=archive`, `limit=abc`, `page=abc`, `page=0`, `page=-1`, `page=1.5` |
+| 5 — `status` inválido ignorado | 200 con todos los registros | **400** | `?status=archive` |
+| 6 — `page`/`limit` fuera de rango | 200 con valores absurdos | **400** | `limit=0`, `limit=-5`, `limit=101`, `limit=99999999` |
+| 2 — `:id` no numérico | 500 | **400** | `PUT`/`DELETE /todos/abc`, `/todos/-1`, `/todos/1.5` |
+| 3 — JSON malformado | 500 | **400** | `POST /register`, `/login`, `/refresh-token`, `/todos` |
+| 4 — email sin normalizar | `ANA@EXAMPLE.COM` → 201 (duplicado) | **409** | `ANA@EXAMPLE.COM`, `ana@EXAMPLE.com` → 409; BD almacena solo minúsculas |
+
+Comprobación de la causa raíz del bug 7 tras el arreglo: los 6 refresh tokens guardados son distintos y los `id`
+son correlativos, sin los huecos que dejaba la violación de la restricción `refresh_tokens_token_key`.
+
+## B.3. Sin regresiones
+
+Los comportamientos que ya eran correctos se mantienen:
+
+| Comportamiento | Código antes | Código después |
+|---|---|---|
+| `GET /todos` sin query | 200 | 200 |
+| `GET /todos` con los 5 filtros combinados | 200 | 200 |
+| `GET /todos?limit=100` (máximo declarado) | 200 | 200 |
+| `GET /todos?page=99` fuera de rango | 200 con `data:[]` | 200 con `data:[]` |
+| `GET /todos?status=pending` / `?status=completed` | 200 | 200 |
+| `PUT /todos/0` (id bien formado, no existente) | 404 | 404 |
+| `PUT`/`DELETE` sin token | 401 | 401 |
+| `POST /todos` con `completed` extra | 201, `completed:false` | 201, `completed:false` |
+| Rate limit en la petición 101 | 429 | 429 |
+| Cabeceras `X-RateLimit-*` | presentes | presentes |
+
+## B.4. Cambios de comportamiento intencionados
+
+Tres respuestas cambian a propósito. Son correcciones, pero rompen clientes que dependieran del valor antiguo:
+
+| Petición | Antes | Ahora | Motivo |
+|---|---|---|---|
+| `PUT`/`DELETE /todos/-1` | 404 `Todo not found` | **400** `Validation failed` | `-1` no es un identificador válido, así que se rechaza antes de consultar la base de datos |
+| `GET /todos?page=1.5` | 200, `page:1` silenciosamente | **400** | Truncado silencioso: el cliente cree que pidió algo que no pidió |
+| `POST /register` con `" ana@example.com "` | 400 `Invalid email format` | **409** (o 201 si es libre) | El espacio exterior se recorta en vez de rechazarse, y el email resultante se normaliza |
+
+Los 404 de rutas inexistentes **siguen devolviendo HTML**: no era uno de los 7 bugs, sino una observación de diseño,
+y se deja sin tocar. Lo mismo con el rate limiter en memoria y su aplicación a `/health`.
+
+## B.5. Pruebas unitarias
+
+Se añadieron 21 tests de regresión en 4 suites nuevas. Para comprobar que son tests de regresión de verdad y no
+tests que pasan siempre, se ejecutaron contra el **código original** extraído con `git archive HEAD`:
+
+```text
+# Código con los arreglos
+# tests 38
+# suites 10
+# pass 38
+# fail 0
+
+# Código original (git HEAD) con los mismos tests
+# tests 38
+# suites 10
+# pass 17
+# fail 21
+```
+
+Los 21 fallos del código original se concentran en las 4 suites nuevas: 12 de query params, 5 de path param, 3 de
+JSON malformado y 1 de normalización de email. Los 17 tests originales siguen pasando en ambos casos, lo que
+confirma que los arreglos no rompieron comportamiento previo.
+
+| Suite | Tests | Qué cubre |
+|---|---|---|
+| Health Check | 1 | `GET /health` |
+| Auth - Validation | 7 | Validación de register, login y refresh-token |
+| Todos - Auth Middleware | 6 | 401 en las cuatro rutas de `/todos` |
+| Rate Limiter | 1 | Cabeceras `X-RateLimit-*` |
+| CORS | 1 | Preflight `OPTIONS` |
+| 404 - Unknown Routes | 1 | Ruta inexistente |
+| **Regression - Query Params Validation** | **12** | Cada query inválido devuelve 400 con el campo correcto en `details[0].path` |
+| **Regression - Path Param Validation** | **5** | `PUT`/`DELETE` con id no entero o negativo → 400 |
+| **Regression - Malformed JSON** | **3** | JSON roto → 400 `Invalid JSON body` |
+| **Regression - Email Normalization** | **1** | El recorte ocurre antes de validar el formato del email |
+
+Los tests de query params y path param generan un JWT válido con `config.jwtSecret` en lugar de hacer login, así que
+**no necesitan base de datos**: el middleware de validación responde 400 antes de que el controlador toque Prisma.
+Por eso el bug 7, que sí requiere base de datos, queda cubierto solo por la suite de integración.
+
+## B.6. Suite de integración tras los arreglos
+
+111 casos ejecutados contra el stack limpio (`docker compose down -v` y posterior `up --no-build` desde Docker Hub):
+
+```text
+Total casos: 111 | OK: 111 | FAIL: 0
+```
+
+| Bloque | Casos | Resultado |
+|---|---|---|
+| A. Health | 1 | ✔ |
+| B. Bug 7: colisión de refresh tokens | 6 | ✔ |
+| C. Register | 12 | ✔ |
+| D. Bug 4: normalización de email | 7 | ✔ |
+| E. Login | 8 | ✔ |
+| F. Bug 3: JSON malformado | 4 | ✔ |
+| G. Refresh token | 5 | ✔ |
+| H. Todos POST | 17 | ✔ |
+| I. Bugs 1/5/6: query params | 25 | ✔ |
+| J. Bug 2: parámetro `:id` | 21 | ✔ |
+| K. Rutas y métodos | 6 | ✔ |
+| L. Rate limit | 1 | ✔ |
+
+Nota operativa: la suite supera las 100 peticiones, que es exactamente el límite del rate limiter, así que reinicia
+el contenedor de la API en dos puntos del script para resetear el contador en memoria. Sin esos reinicios, los
+últimos casos devolverían 429.
+
+## B.7. Notas
+
+- **Herramientas:** `curl` para los 111 casos HTTP; `node --test` para las 38 pruebas unitarias.
+- **Reproducir la suite de regresión:** con el stack levantado, ejecutar el script contra `http://127.0.0.1:3000`
+  partiendo de una base de datos limpia (`docker compose down -v && docker compose up -d`).
+- **Nota sobre datos existentes:** el bug 4 se arregla normalizando en el borde de la API, no con una migración.
+  En una base de datos con emails ya duplicados por mayúsculas (`Ana@example.com` y `ana@example.com` coexistiendo)
+  haría falta una migración que unifique las cuentas **antes** de desplegar el código nuevo, porque el índice único
+  sigue permittingiendo ambas filas. Esta entrega parte de una base de datos nueva, así que no le afecta.

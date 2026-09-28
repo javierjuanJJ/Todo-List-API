@@ -21,12 +21,12 @@ export async function create(req, res) {
 export async function getAll(req, res) {
   try {
     const userId = req.userId;
-    const { page = 1, limit = 10, status, sortBy = 'createdAt', order = 'desc' } = req.query;
+    const { page, limit, status, sortBy, order } = req.validatedQuery;
 
     const result = await getTodos({
       userId,
-      page: parseInt(page, 10),
-      limit: parseInt(limit, 10),
+      page,
+      limit,
       status,
       sortBy,
       order,
@@ -40,9 +40,9 @@ export async function getAll(req, res) {
 
 export async function update(req, res) {
   try {
-    const { id } = req.params;
+    const { id } = req.validatedParams;
     const userId = req.userId;
-    const todoId = parseInt(id, 10);
+    const todoId = Number(id);
 
     const todo = await getTodoById(todoId);
     if (!todo) {
@@ -64,9 +64,9 @@ export async function update(req, res) {
 
 export async function remove(req, res) {
   try {
-    const { id } = req.params;
+    const { id } = req.validatedParams;
     const userId = req.userId;
-    const todoId = parseInt(id, 10);
+    const todoId = Number(id);
 
     const todo = await getTodoById(todoId);
     if (!todo) {

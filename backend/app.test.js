@@ -1,18 +1,24 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import jwt from 'jsonwebtoken';
 import { startServer } from './app.js';
 import { disconnectPrisma } from './db.js';
+import config from './config.js';
 
 let server;
 let port;
 
-async function req(method, path, { body, token } = {}) {
+function testToken(userId = 1) {
+  return jwt.sign({ userId }, config.jwtSecret, { expiresIn: config.jwtExpiresIn });
+}
+
+async function req(method, path, { body, token, raw } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (token !== undefined) headers['Authorization'] = `Bearer ${token}`;
   const res = await fetch(`http://localhost:${port}${path}`, {
     method,
     headers,
-    body: body ? JSON.stringify(body) : undefined,
+    body: raw ?? (body ? JSON.stringify(body) : undefined),
   });
   const ct = res.headers.get('content-type');
   let data = null;
@@ -143,5 +149,76 @@ describe('404 - Unknown Routes', () => {
   it('should return 404 for unknown routes', async () => {
     const r = await req('GET', '/nonexistent');
     assert.equal(r.status, 404);
+  });
+});
+
+describe('Regression - Query Params Validation', () => {
+  const token = testToken();
+
+  for (const [query, field] of [
+    ['sortBy=idd', 'sortBy'],
+    ['order=up', 'order'],
+    ['status=archive', 'status'],
+    ['limit=abc', 'limit'],
+    ['page=abc', 'page'],
+    ['page=0', 'page'],
+    ['page=-1', 'page'],
+    ['page=1.5', 'page'],
+    ['limit=0', 'limit'],
+    ['limit=-5', 'limit'],
+    ['limit=101', 'limit'],
+    ['limit=99999999', 'limit'],
+  ]) {
+    it(`should return 400 for ?${query}`, async () => {
+      const r = await req('GET', `/todos?${query}`, { token });
+      assert.equal(r.status, 400);
+      assert.equal(r.data.error, 'Validation failed');
+      assert.equal(r.data.details[0].path[0], field);
+    });
+  }
+});
+
+describe('Regression - Path Param Validation', () => {
+  const token = testToken();
+
+  for (const [method, id] of [
+    ['PUT', 'abc'],
+    ['DELETE', 'abc'],
+    ['PUT', '-1'],
+    ['DELETE', '-1'],
+    ['PUT', '1.5'],
+  ]) {
+    it(`should return 400 for ${method} /todos/${id}`, async () => {
+      const r = await req(method, `/todos/${id}`, { token, body: { title: 'x' } });
+      assert.equal(r.status, 400);
+      assert.equal(r.data.error, 'Validation failed');
+      assert.deepEqual(r.data.details[0].path, ['id']);
+    });
+  }
+});
+
+describe('Regression - Malformed JSON', () => {
+  for (const [method, path] of [
+    ['POST', '/register'],
+    ['POST', '/login'],
+    ['POST', '/refresh-token'],
+  ]) {
+    it(`should return 400 for broken JSON on ${path}`, async () => {
+      const r = await req(method, path, { raw: '{"name":' });
+      assert.equal(r.status, 400);
+      assert.equal(r.data.error, 'Invalid JSON body');
+    });
+  }
+});
+
+describe('Regression - Email Normalization', () => {
+  it('should trim surrounding whitespace before validating the email', async () => {
+    const r = await req('POST', '/login', {
+      body: { email: '  ana@example.com  ', password: 'short' },
+    });
+    // Si el email no se normalizara, fallaria por formato con "Invalid email format";
+    // normalizado, el unico error posible es la longitud del password.
+    assert.equal(r.status, 400);
+    assert.deepEqual(r.data.details.map((d) => d.path[0]), ['password']);
   });
 });

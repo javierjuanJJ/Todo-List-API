@@ -1,4 +1,5 @@
 import bcrypt from 'bcrypt';
+import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import config from '../config.js';
 import {
@@ -14,9 +15,11 @@ function generateAccessToken(userId) {
 }
 
 function generateRefreshToken(userId) {
-  return jwt.sign({ userId }, config.refreshTokenSecret, {
-    expiresIn: config.refreshTokenExpiresIn,
-  });
+  return jwt.sign(
+    { userId, jti: crypto.randomUUID() },
+    config.refreshTokenSecret,
+    { expiresIn: config.refreshTokenExpiresIn },
+  );
 }
 
 function parseExpiry(expiresIn) {

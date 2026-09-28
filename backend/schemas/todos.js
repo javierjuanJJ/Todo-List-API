@@ -31,3 +31,7 @@ export const validateQueryParams = z.object({
   sortBy: z.enum(['createdAt', 'title']).default('createdAt'),
   order: z.enum(['asc', 'desc']).default('desc'),
 });
+
+export const validateTodoId = z.object({
+  id: z.coerce.number().int().min(0, 'Id must be a non-negative integer'),
+});
