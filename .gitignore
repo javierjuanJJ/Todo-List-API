@@ -2,5 +2,7 @@ opencode.json
 backend/node_modules/
 backend/.env
 backend/dist/
+.env
+backend/prisma/migrations/
 *.zip
 *.tar.gz
